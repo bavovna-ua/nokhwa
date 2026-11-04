@@ -96,12 +96,17 @@ mod internal {
     }
 
     /// query v4l2 cameras
+    ///
+    /// The kernel exposes one `video*` node per UVC function plus a
+    /// metadata-only twin, so one physical camera may occupy several
+    /// nodes. Only nodes that can capture video frames are listed.
     #[allow(clippy::unnecessary_wraps)]
     #[allow(clippy::cast_possible_truncation)]
     pub fn query() -> Result<Vec<CameraInfo>, NokhwaError> {
         Ok({
             let camera_info: Vec<CameraInfo> = v4l::context::enum_devices()
                 .iter()
+                .filter(|node| is_capture_node(node))
                 .map(|node| {
                     CameraInfo::new(
                         &node
@@ -115,6 +120,15 @@ mod internal {
                 .collect();
             camera_info
         })
+    }
+
+    /// True when the node can capture video frames (metadata-only twins
+    /// cannot).
+    fn is_capture_node(node: &v4l::context::Node) -> bool {
+        Device::new(node.index())
+            .ok()
+            .and_then(|dev| dev.query_caps().ok())
+            .is_some_and(|caps| caps.capabilities.contains(v4l::capability::Flags::VIDEO_CAPTURE))
     }
 
     type SharedDevice = std::sync::Arc<std::sync::Mutex<Device>>;

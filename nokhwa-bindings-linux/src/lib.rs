@@ -98,72 +98,41 @@ mod internal {
     /// query v4l2 cameras
     ///
     /// The kernel exposes one `video*` node per UVC function plus a
-    /// metadata-only twin, so one physical camera may occupy several
-    /// nodes. Only the lowest-index video-capturing node of each physical
-    /// device is listed.
+    /// metadata-only companion, so one physical camera may occupy several
+    /// nodes. Only nodes that actually carry video are listed: those that
+    /// advertise at least one capture format. A companion node advertises
+    /// none, while a second function that carries its own stream (e.g. an
+    /// H.264 interface next to a raw one) is kept alongside the first.
     #[allow(clippy::unnecessary_wraps)]
     #[allow(clippy::cast_possible_truncation)]
     pub fn query() -> Result<Vec<CameraInfo>, NokhwaError> {
         Ok({
-            let mut captures: Vec<(String, u32, CameraInfo)> = v4l::context::enum_devices()
+            let camera_info: Vec<CameraInfo> = v4l::context::enum_devices()
                 .iter()
-                .filter(|node| is_capture_node(node))
+                .filter(|node| has_capture_format(node))
                 .map(|node| {
-                    (
-                        device_key(node),
-                        node.index() as u32,
-                        CameraInfo::new(
-                            &node
-                                .name()
-                                .unwrap_or(format!("{}", node.path().to_string_lossy())),
-                            &format!("Video4Linux Device @ {}", node.path().to_string_lossy()),
-                            "",
-                            CameraIndex::Index(node.index() as u32),
-                        ),
+                    CameraInfo::new(
+                        &node
+                            .name()
+                            .unwrap_or(format!("{}", node.path().to_string_lossy())),
+                        &format!("Video4Linux Device @ {}", node.path().to_string_lossy()),
+                        "",
+                        CameraIndex::Index(node.index() as u32),
                     )
                 })
-                .collect();
-
-            // Deterministic order, lowest index of each physical device first.
-            captures.sort_by_key(|(_, index, _)| *index);
-
-            let mut seen = std::collections::HashSet::new();
-            let camera_info: Vec<CameraInfo> = captures
-                .into_iter()
-                .filter(|(key, _, _)| seen.insert(key.clone()))
-                .map(|(_, _, info)| info)
                 .collect();
             camera_info
         })
     }
 
-    /// True when the node can capture video frames (metadata-only twins
-    /// cannot).
-    fn is_capture_node(node: &v4l::context::Node) -> bool {
+    /// True when the node can capture video frames, i.e. it advertises at
+    /// least one format. Companion/metadata nodes (same USB function, no
+    /// formats) report none and are excluded.
+    fn has_capture_format(node: &v4l::context::Node) -> bool {
         Device::new(node.index())
             .ok()
-            .and_then(|dev| dev.query_caps().ok())
-            .is_some_and(|caps| caps.capabilities.contains(v4l::capability::Flags::VIDEO_CAPTURE))
-    }
-
-    /// Physical device behind the node: the USB port of its sysfs
-    /// `device` link, so all functions of one camera share a key.
-    fn device_key(node: &v4l::context::Node) -> String {
-        let link = std::fs::read_link(format!(
-            "/sys/class/video4linux/video{}/device",
-            node.index()
-        ));
-        let base = link
-            .ok()
-            .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| node.path().to_string_lossy().into_owned());
-        // USB port names contain '-' (e.g. `3-6:1.0`); strip the interface
-        // suffix. PCI-style IDs (no '-') are left as their own key.
-        if base.contains('-') {
-            base.split(':').next().unwrap_or(base.as_str()).to_string()
-        } else {
-            base
-        }
+            .and_then(|dev| dev.enum_formats().ok())
+            .is_some_and(|formats| !formats.is_empty())
     }
 
     type SharedDevice = std::sync::Arc<std::sync::Mutex<Device>>;
